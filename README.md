@@ -20,14 +20,37 @@ Client box: T3 Code -> `agent-cli-proxy run <provider> -- <args...>` (or PATH sh
   • `syscall.Exec`s the real local CLI binary directly against local files
 ```
 
-## Build
+## Install
 
-Requires Go 1.24+ (zero external dependencies):
+### From GitHub Releases (macOS & Linux, amd64 / arm64)
+
+```bash
+# Client or server binary (~/.local/bin/agent-cli-proxy):
+curl -fsSL https://raw.githubusercontent.com/gstark/agent-cli-proxy/main/scripts/install.sh | sh
+
+# Linux server (also installs the systemd user unit):
+curl -fsSL https://raw.githubusercontent.com/gstark/agent-cli-proxy/main/scripts/install.sh | sh -s -- --systemd
+
+# Pin a specific version or install directory:
+VERSION=v0.1.0 INSTALL_DIR=/usr/local/bin \
+  curl -fsSL https://raw.githubusercontent.com/gstark/agent-cli-proxy/main/scripts/install.sh | sh
+```
+
+### From Source (Go 1.24+, zero external dependencies)
 
 ```bash
 go install github.com/gstark/agent-cli-proxy/cmd/agent-cli-proxy@latest
 # or build locally:
-go build -o agent-cli-proxy ./cmd/agent-cli-proxy
+make build
+```
+
+### Cutting a Release
+
+Push a `v*` tag to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests, cross-compiles static binaries for `linux/{amd64,arm64}` and `darwin/{amd64,arm64}`, generates `checksums.txt`, and publishes a GitHub Release:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 ## 1. Central Server Setup

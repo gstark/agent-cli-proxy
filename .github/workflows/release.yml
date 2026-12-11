@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      - name: Build and package release artifacts
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mkdir -p dist/release
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="dist/stage/${GOOS}_${GOARCH}"
+            ARCHIVE="agent-cli-proxy_${TAG}_${GOOS}_${GOARCH}.tar.gz"
+
+            mkdir -p "${STAGE}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "${STAGE}/agent-cli-proxy" \
+              ./cmd/agent-cli-proxy
+
+            cp README.md "${STAGE}/"
+            cp -r examples "${STAGE}/examples"
+            if [ "${GOOS}" = "linux" ]; then
+              cp -r deploy "${STAGE}/deploy"
+            fi
+
+            tar -C "${STAGE}" -czf "dist/release/${ARCHIVE}" .
+          done
+
+          (
+            cd dist/release
+            sha256sum agent-cli-proxy_*.tar.gz > checksums.txt
+            cat checksums.txt
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            dist/release/agent-cli-proxy_*.tar.gz \
+            dist/release/checksums.txt \
+            --title "agent-cli-proxy ${TAG}" \
+            --generate-notes
