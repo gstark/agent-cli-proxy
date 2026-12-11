@@ -66,8 +66,19 @@ func TestCodexStripsRefreshTokenAndParsesJWTExp(t *testing.T) {
 	if f.Target != lease.TargetCodexAuth || f.Name != "auth.json" {
 		t.Fatalf("unexpected file target/name: %+v", f)
 	}
-	if strings.Contains(f.Content, "refresh_token") || strings.Contains(f.Content, "super-secret-single-use") {
+	if strings.Contains(f.Content, "super-secret-single-use") {
 		t.Fatalf("leased auth.json leaked refresh_token:\n%s", f.Content)
+	}
+	// Codex fails to parse auth.json without tokens.refresh_token, so the key
+	// must be present and empty.
+	var leased struct {
+		Tokens map[string]any `json:"tokens"`
+	}
+	if err := json.Unmarshal([]byte(f.Content), &leased); err != nil {
+		t.Fatalf("leased auth.json is not JSON: %v", err)
+	}
+	if rt, ok := leased.Tokens["refresh_token"]; !ok || rt != "" {
+		t.Fatalf("leased auth.json must have an empty tokens.refresh_token, got %v (present=%v)", rt, ok)
 	}
 	if !strings.Contains(f.Content, jwt) || !strings.Contains(f.Content, "acct-1") {
 		t.Fatalf("leased auth.json missing access_token or account_id:\n%s", f.Content)

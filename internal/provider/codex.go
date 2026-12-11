@@ -206,8 +206,10 @@ func sanitizeCodexAuth(doc codexAuthDoc, now time.Time) (string, error) {
 			"id_token":     doc.Tokens.IDToken,
 			"access_token": doc.Tokens.AccessToken,
 			"account_id":   doc.Tokens.AccountID,
-			// Intentionally omit refresh_token so client machines never trigger
-			// rotating refresh-token invalidation against the central server.
+			// Codex requires the refresh_token key, so send it empty. The real
+			// token never leaves the central server: a client that refreshed it
+			// would invalidate the server's single-use rotating refresh token.
+			"refresh_token": "",
 		},
 		"last_refresh": now.Format(time.RFC3339),
 	}
