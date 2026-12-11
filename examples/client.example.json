@@ -1,0 +1,12 @@
+{
+  "server_url": "https://auth-box.your-tailnet.ts.net",
+  "auth_token": "replace-with-server-auth-token",
+  "max_cache_ttl": "10m",
+  "cache_skew": "2m",
+  "timeout": "30s",
+  "binaries": {
+    "claude": "claude",
+    "codex": "codex",
+    "antigravity": "agy"
+  }
+}

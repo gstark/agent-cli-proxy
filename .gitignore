@@ -1,0 +1,6 @@
+/agent-cli-proxy
+/bin/
+/dist/
+*.exe
+*.test
+*.out

@@ -1,0 +1,28 @@
+{
+  "listen": "127.0.0.1:8787",
+  "auth_tokens": [
+    "replace-with-output-of-agent-cli-proxy-init-config-server"
+  ],
+  "providers": {
+    "claude": {
+      "type": "claude",
+      "mode": "setup_token",
+      "token_file": "~/.config/agent-cli-proxy/claude.token",
+      "unset_api_key": true
+    },
+    "codex": {
+      "type": "codex",
+      "mode": "auth_json",
+      "auth_path": "~/.codex/auth.json",
+      "refresh_margin": "1h",
+      "refresh_cmd": ["codex", "login", "status"]
+    },
+    "antigravity": {
+      "type": "antigravity",
+      "mode": "adc",
+      "adc_path": "~/.config/gcloud/application_default_credentials.json",
+      "cloud_project": "your-gcp-project",
+      "cloud_location": "global"
+    }
+  }
+}

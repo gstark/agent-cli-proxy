@@ -1,0 +1,18 @@
+[Unit]
+Description=agent-cli-proxy central auth broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/agent-cli-proxy server --config %h/.config/agent-cli-proxy/server.json
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+
+# Ensure native CLIs installed in ~/.local/bin or mise shims are discoverable for refresh_cmd.
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
