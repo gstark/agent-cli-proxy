@@ -1,3 +1,3 @@
-module github.com/agent-cli-proxy/agent-cli-proxy
+module github.com/gstark/agent-cli-proxy
 
 go 1.24

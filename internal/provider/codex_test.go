@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/lease"
+	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
 )
 
 func makeTestJWT(exp time.Time) string {

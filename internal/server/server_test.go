@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/lease"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/provider"
+	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
+	"github.com/gstark/agent-cli-proxy/internal/provider"
 )
 
 func TestServerAuthAndLeaseFlow(t *testing.T) {

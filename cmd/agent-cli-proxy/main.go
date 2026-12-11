@@ -18,10 +18,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/client"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/provider"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/server"
+	"github.com/gstark/agent-cli-proxy/internal/client"
+	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/provider"
+	"github.com/gstark/agent-cli-proxy/internal/server"
 )
 
 var version = "0.1.0"

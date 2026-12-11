@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/config"
 )
 
 func TestClaudeSetupTokenLease(t *testing.T) {

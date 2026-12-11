@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/lease"
+	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
 )
 
 // RunOptions configures a single local CLI invocation wrapped by agent-cli-proxy.

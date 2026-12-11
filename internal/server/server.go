@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/config"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/lease"
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/provider"
+	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
+	"github.com/gstark/agent-cli-proxy/internal/provider"
 )
 
 // Server serves short-lived provider leases to authenticated client machines.

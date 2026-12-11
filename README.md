@@ -25,6 +25,8 @@ Client box: T3 Code -> `agent-cli-proxy run <provider> -- <args...>` (or PATH sh
 Requires Go 1.24+ (zero external dependencies):
 
 ```bash
+go install github.com/gstark/agent-cli-proxy/cmd/agent-cli-proxy@latest
+# or build locally:
 go build -o agent-cli-proxy ./cmd/agent-cli-proxy
 ```
 

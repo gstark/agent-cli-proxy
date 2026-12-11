@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-cli-proxy/agent-cli-proxy/internal/lease"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
 )
 
 type cachedLease struct {
