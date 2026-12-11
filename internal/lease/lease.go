@@ -81,3 +81,20 @@ type StatusResponse struct {
 	Time      time.Time        `json:"time"`
 	Providers []ProviderStatus `json:"providers"`
 }
+
+// RequestEvent records one incoming HTTP request handled by the broker.
+// It intentionally excludes credentials, tokens, and lease contents.
+type RequestEvent struct {
+	ID           uint64     `json:"id"`
+	Time         time.Time  `json:"time"`
+	Method       string     `json:"method"`
+	Path         string     `json:"path"`
+	Provider     string     `json:"provider,omitempty"`
+	RemoteAddr   string     `json:"remote_addr"`
+	Status       int        `json:"status"`
+	DurationMs   int64      `json:"duration_ms"`
+	ForceRefresh bool       `json:"force_refresh,omitempty"`
+	Source       string     `json:"source,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	Error        string     `json:"error,omitempty"`
+}

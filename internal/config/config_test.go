@@ -59,3 +59,35 @@ func TestLoadServerConfigAndDuration(t *testing.T) {
 		t.Fatalf("unexpected refresh_margin: %v", p.RefreshMargin.Duration)
 	}
 }
+
+func TestLoadAdminClientConfigFallsBackToServerConfig(t *testing.T) {
+	dir := t.TempDir()
+	srvPath := filepath.Join(dir, "server.json")
+	content := `{
+		"listen": "0.0.0.0:8787",
+		"auth_tokens": ["srv-secret"],
+		"providers": {
+			"claude": {"type": "claude", "mode": "setup_token", "token": "tok"}
+		}
+	}`
+	if err := os.WriteFile(srvPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AGENT_CLI_PROXY_URL", "")
+	t.Setenv("AGENT_CLI_PROXY_TOKEN", "")
+	t.Setenv("AGENT_CLI_PROXY_CONFIG", "")
+	t.Setenv("AGENT_CLI_PROXY_SERVER_CONFIG", srvPath)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+
+	cfg, err := LoadAdminClientConfig("", "")
+	if err != nil {
+		t.Fatalf("LoadAdminClientConfig failed: %v", err)
+	}
+	if cfg.ServerURL != "http://127.0.0.1:8787" {
+		t.Fatalf("unexpected ServerURL: %q", cfg.ServerURL)
+	}
+	if cfg.AuthToken != "srv-secret" {
+		t.Fatalf("unexpected AuthToken: %q", cfg.AuthToken)
+	}
+}

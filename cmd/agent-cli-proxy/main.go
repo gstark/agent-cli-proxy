@@ -20,6 +20,7 @@ import (
 
 	"github.com/gstark/agent-cli-proxy/internal/client"
 	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
 	"github.com/gstark/agent-cli-proxy/internal/provider"
 	"github.com/gstark/agent-cli-proxy/internal/server"
 )
@@ -59,6 +60,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdRun(rest, stderr)
 	case "status":
 		return cmdStatus(rest, stdout, stderr)
+	case "logs":
+		return cmdLogs(rest, stdout, stderr)
 	case "install-shims":
 		return cmdInstallShims(rest, stdout, stderr)
 	case "init-config":
@@ -157,12 +160,13 @@ func cmdStatus(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "path to client.json")
+	serverConfigPath := fs.String("server-config", "", "path to server.json (when running on the server host)")
 	asJSON := fs.Bool("json", false, "output raw JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	cfg, err := config.LoadClientConfig(*configPath)
+	cfg, err := config.LoadAdminClientConfig(*configPath, *serverConfigPath)
 	if err != nil {
 		return err
 	}
@@ -189,6 +193,93 @@ func cmdStatus(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%t\t%s\t%s\n", p.Provider, p.Type, p.Mode, p.Healthy, exp, p.Error)
 	}
 	return tw.Flush()
+}
+
+func cmdLogs(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "path to client.json")
+	serverConfigPath := fs.String("server-config", "", "path to server.json (when running on the server host)")
+	tail := fs.Int("tail", 25, "number of recent requests to show before following")
+	fs.IntVar(tail, "n", 25, "shorthand for --tail")
+	follow := fs.Bool("follow", true, "stream new requests live (set --follow=false to print recent logs and exit)")
+	fs.BoolVar(follow, "f", true, "shorthand for --follow")
+	providerFilter := fs.String("provider", "", "filter events to one provider name")
+	asJSON := fs.Bool("json", false, "output events as NDJSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadAdminClientConfig(*configPath, *serverConfigPath)
+	if err != nil {
+		return err
+	}
+	c := client.New(cfg)
+	opts := client.LogOptions{
+		Tail:     *tail,
+		Follow:   *follow,
+		Provider: *providerFilter,
+	}
+
+	writeEv := func(ev lease.RequestEvent) error {
+		if *asJSON {
+			b, err := json.Marshal(ev)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(stdout, "%s\n", b)
+			return err
+		}
+		_, err := fmt.Fprintln(stdout, formatRequestEvent(ev))
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if !*follow {
+		events, err := c.FetchLogs(ctx, opts)
+		if err != nil {
+			return err
+		}
+		for _, ev := range events {
+			if err := writeEv(ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	return c.StreamLogs(ctx, opts, writeEv)
+}
+
+func formatRequestEvent(ev lease.RequestEvent) string {
+	var parts []string
+	parts = append(parts,
+		ev.Time.UTC().Format(time.RFC3339),
+		fmt.Sprintf("%d", ev.Status),
+		ev.Method+" "+ev.Path,
+	)
+	if ev.Provider != "" {
+		parts = append(parts, "provider="+ev.Provider)
+	}
+	if ev.Source != "" {
+		parts = append(parts, "source="+ev.Source)
+	}
+	if ev.ForceRefresh {
+		parts = append(parts, "force_refresh=true")
+	}
+	if ev.RemoteAddr != "" {
+		parts = append(parts, "remote="+ev.RemoteAddr)
+	}
+	parts = append(parts, fmt.Sprintf("%dms", ev.DurationMs))
+	if ev.ExpiresAt != nil {
+		parts = append(parts, "exp="+ev.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if ev.Error != "" {
+		parts = append(parts, fmt.Sprintf("err=%q", ev.Error))
+	}
+	return strings.Join(parts, "  ")
 }
 
 func cmdInstallShims(args []string, stdout, stderr io.Writer) error {
@@ -305,7 +396,8 @@ func printUsage(w io.Writer) {
 Usage:
   agent-cli-proxy server [--config server.json] [--listen 127.0.0.1:8787]
   agent-cli-proxy run [--config client.json] [--binary /path/to/cli] [--no-cache] [--force-refresh] <provider> [-- <args...>]
-  agent-cli-proxy status [--config client.json] [--json]
+  agent-cli-proxy status [--config client.json | --server-config server.json] [--json]
+  agent-cli-proxy logs [--config client.json | --server-config server.json] [-n 25] [--follow=true] [--provider <name>] [--json]
   agent-cli-proxy install-shims [--dir ~/.local/share/agent-cli-proxy/shims] [claude codex agy]
   agent-cli-proxy init-config --server | --client
   agent-cli-proxy version

@@ -1,13 +1,16 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/gstark/agent-cli-proxy/internal/config"
@@ -94,6 +97,111 @@ func (c *Client) Status(ctx context.Context) (lease.StatusResponse, error) {
 		return lease.StatusResponse{}, fmt.Errorf("decode status response: %w", err)
 	}
 	return st, nil
+}
+
+// LogOptions configures fetching or live-tailing broker request logs.
+type LogOptions struct {
+	Tail     int
+	Follow   bool
+	Provider string
+}
+
+// FetchLogs retrieves recent request events once (follow=false).
+func (c *Client) FetchLogs(ctx context.Context, opts LogOptions) ([]lease.RequestEvent, error) {
+	endpoint := c.logsURL(opts, false)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.AuthToken)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request logs from %s: %w", c.cfg.ServerURL, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read logs response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, extractAPIError(respBody))
+	}
+
+	var events []lease.RequestEvent
+	if err := json.Unmarshal(respBody, &events); err != nil {
+		return nil, fmt.Errorf("decode logs response: %w", err)
+	}
+	return events, nil
+}
+
+// StreamLogs live-tails request events from GET /v1/logs via SSE until ctx is canceled.
+func (c *Client) StreamLogs(ctx context.Context, opts LogOptions, onEvent func(lease.RequestEvent) error) error {
+	endpoint := c.logsURL(opts, true)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.AuthToken)
+	req.Header.Set("Accept", "text/event-stream")
+
+	streamClient := &http.Client{
+		Transport: c.http.Transport,
+		Timeout:   0,
+	}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("stream logs from %s: %w", c.cfg.ServerURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, extractAPIError(respBody))
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
+		var ev lease.RequestEvent
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			return fmt.Errorf("decode log event: %w", err)
+		}
+		if err := onEvent(ev); err != nil {
+			return err
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("read log stream: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) logsURL(opts LogOptions, follow bool) string {
+	q := url.Values{}
+	if opts.Tail >= 0 {
+		q.Set("tail", strconv.Itoa(opts.Tail))
+	}
+	q.Set("follow", strconv.FormatBool(follow))
+	if opts.Provider != "" {
+		q.Set("provider", opts.Provider)
+	}
+	return c.cfg.ServerURL + "/v1/logs?" + q.Encode()
 }
 
 func extractAPIError(body []byte) string {

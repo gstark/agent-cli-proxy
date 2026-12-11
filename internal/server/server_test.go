@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gstark/agent-cli-proxy/internal/config"
 	"github.com/gstark/agent-cli-proxy/internal/lease"
@@ -78,5 +82,121 @@ func TestServerAuthAndLeaseFlow(t *testing.T) {
 	}
 	if len(st.Providers) != 1 || !st.Providers[0].Healthy {
 		t.Fatalf("unexpected status: %+v", st)
+	}
+}
+
+func TestServerLogsSnapshotAndLiveStream(t *testing.T) {
+	p, err := provider.NewClaude("claude", config.ProviderConfig{
+		Mode:  "setup_token",
+		Token: "sk-ant-oat01-must-not-appear-in-logs",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New([]string{"log-secret-token"}, map[string]provider.Provider{"claude": p}, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Trigger one unauthenticated request (401) and one valid lease (200) before subscribing.
+	r1, err := http.Post(ts.URL+"/v1/lease/claude", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+
+	reqLease, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/lease/claude", bytes.NewBufferString(`{}`))
+	reqLease.Header.Set("Authorization", "Bearer log-secret-token")
+	reqLease.Header.Set("X-Forwarded-For", "100.64.0.9")
+	r2, err := http.DefaultClient.Do(reqLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+
+	// Snapshot mode (follow=false) returns recorded events without leaking secrets.
+	snapReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/logs?follow=false&tail=10", nil)
+	snapReq.Header.Set("Authorization", "Bearer log-secret-token")
+	snapResp, err := http.DefaultClient.Do(snapReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapResp.Body.Close()
+	if snapResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on snapshot logs, got %d", snapResp.StatusCode)
+	}
+	var snapEvents []lease.RequestEvent
+	if err := json.NewDecoder(snapResp.Body).Decode(&snapEvents); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapEvents) != 2 {
+		t.Fatalf("expected 2 events in snapshot, got %d: %+v", len(snapEvents), snapEvents)
+	}
+	if snapEvents[0].Status != http.StatusUnauthorized || snapEvents[1].Status != http.StatusOK {
+		t.Fatalf("unexpected statuses: %+v", snapEvents)
+	}
+	if snapEvents[1].RemoteAddr != "100.64.0.9" {
+		t.Fatalf("expected X-Forwarded-For remote addr 100.64.0.9, got %q", snapEvents[1].RemoteAddr)
+	}
+	rawSnap, _ := json.Marshal(snapEvents)
+	if strings.Contains(string(rawSnap), "must-not-appear") || strings.Contains(string(rawSnap), "log-secret-token") {
+		t.Fatalf("logs leaked secret material: %s", string(rawSnap))
+	}
+
+	// Live SSE stream receives backlog + a new incoming request in real time.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v1/logs?follow=true&tail=1&provider=claude", nil)
+	sseReq.Header.Set("Authorization", "Bearer log-secret-token")
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on SSE logs, got %d", sseResp.StatusCode)
+	}
+
+	gotCh := make(chan lease.RequestEvent, 4)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			var ev lease.RequestEvent
+			if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev); err == nil {
+				gotCh <- ev
+			}
+		}
+	}()
+
+	// First event should be the 1 backlog event.
+	select {
+	case ev := <-gotCh:
+		if ev.Provider != "claude" || ev.Status != http.StatusOK {
+			t.Fatalf("unexpected backlog event: %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for backlog SSE event")
+	}
+
+	// Fire a live request with force_refresh=true and verify it arrives on the stream.
+	liveReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/lease/claude", bytes.NewBufferString(`{"force_refresh":true}`))
+	liveReq.Header.Set("Authorization", "Bearer log-secret-token")
+	r3, err := http.DefaultClient.Do(liveReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3.Body.Close()
+
+	select {
+	case ev := <-gotCh:
+		if !ev.ForceRefresh || ev.Status != http.StatusOK {
+			t.Fatalf("unexpected live event: %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for live SSE event")
 	}
 }

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,7 @@ type Server struct {
 	authTokens [][]byte
 	providers  map[string]provider.Provider
 	logger     *slog.Logger
+	events     *eventLog
 	mux        *http.ServeMux
 }
 
@@ -40,6 +43,7 @@ func New(authTokens []string, providers map[string]provider.Provider, logger *sl
 		authTokens: toks,
 		providers:  providers,
 		logger:     logger,
+		events:     newEventLog(defaultEventBufferSize),
 		mux:        http.NewServeMux(),
 	}
 	s.routes()
@@ -49,6 +53,7 @@ func New(authTokens []string, providers map[string]provider.Provider, logger *sl
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /v1/status", s.requireAuth(s.handleStatus))
+	s.mux.HandleFunc("GET /v1/logs", s.requireAuth(s.handleLogs))
 	s.mux.HandleFunc("POST /v1/lease/{provider}", s.requireAuth(s.handleLease))
 }
 
@@ -106,9 +111,11 @@ func (s *Server) providerNames() []string {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		hdr := r.Header.Get("Authorization")
 		const prefix = "Bearer "
 		if !strings.HasPrefix(hdr, prefix) {
+			s.recordRequest(r, start, r.PathValue("provider"), http.StatusUnauthorized, false, "", nil, "missing bearer token")
 			writeJSONError(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
@@ -120,6 +127,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if !ok {
+			s.recordRequest(r, start, r.PathValue("provider"), http.StatusUnauthorized, false, "", nil, "invalid bearer token")
 			writeJSONError(w, http.StatusUnauthorized, "invalid bearer token")
 			return
 		}
@@ -127,11 +135,14 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	s.recordRequest(r, start, "", http.StatusOK, false, "", nil, "")
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	names := s.providerNames()
 	statuses := make([]lease.ProviderStatus, 0, len(names))
 	for _, name := range names {
@@ -141,13 +152,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Time:      time.Now().UTC(),
 		Providers: statuses,
 	})
+	s.recordRequest(r, start, "", http.StatusOK, false, "", nil, "")
 }
 
 func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	name := r.PathValue("provider")
 	p, ok := s.providers[name]
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("unknown provider %q", name))
+		msg := fmt.Sprintf("unknown provider %q", name)
+		s.recordRequest(r, start, name, http.StatusNotFound, false, "", nil, msg)
+		writeJSONError(w, http.StatusNotFound, msg)
 		return
 	}
 
@@ -156,11 +171,13 @@ func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
 		limited := http.MaxBytesReader(w, r.Body, 4096)
 		body, err := io.ReadAll(limited)
 		if err != nil {
+			s.recordRequest(r, start, name, http.StatusBadRequest, false, "", nil, "failed to read request body")
 			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
 			return
 		}
 		if len(strings.TrimSpace(string(body))) > 0 {
 			if err := json.Unmarshal(body, &req); err != nil {
+				s.recordRequest(r, start, name, http.StatusBadRequest, false, "", nil, "invalid JSON request body")
 				writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
 				return
 			}
@@ -170,11 +187,13 @@ func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
 	l, err := p.Lease(r.Context(), req.ForceRefresh)
 	if err != nil {
 		s.logger.Error("lease failed", "provider", name, "force_refresh", req.ForceRefresh, "err", err)
+		s.recordRequest(r, start, name, http.StatusServiceUnavailable, req.ForceRefresh, "", nil, err.Error())
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	if err := l.Validate(); err != nil {
 		s.logger.Error("invalid lease generated", "provider", name, "err", err)
+		s.recordRequest(r, start, name, http.StatusInternalServerError, req.ForceRefresh, l.Source, l.ExpiresAt, "provider produced invalid lease")
 		writeJSONError(w, http.StatusInternalServerError, "provider produced invalid lease")
 		return
 	}
@@ -185,7 +204,142 @@ func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
 		"force_refresh", req.ForceRefresh,
 		"expires_at", l.ExpiresAt,
 	)
+	s.recordRequest(r, start, name, http.StatusOK, req.ForceRefresh, l.Source, l.ExpiresAt, "")
 	writeJSON(w, http.StatusOK, l)
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	tail := 50
+	if raw := strings.TrimSpace(q.Get("tail")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid tail parameter")
+			return
+		}
+		if n > defaultEventBufferSize {
+			n = defaultEventBufferSize
+		}
+		tail = n
+	}
+
+	follow := true
+	if raw := strings.TrimSpace(q.Get("follow")); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid follow parameter")
+			return
+		}
+		follow = b
+	}
+
+	providerFilter := strings.TrimSpace(q.Get("provider"))
+
+	if !follow {
+		recent := s.events.Recent(tail, providerFilter)
+		if recent == nil {
+			recent = []lease.RequestEvent{}
+		}
+		writeJSON(w, http.StatusOK, recent)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	// Clear the server's WriteTimeout for this long-lived SSE connection.
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	recent, ch, cancel := s.events.Subscribe(tail, providerFilter)
+	defer cancel()
+
+	writeEvent := func(ev lease.RequestEvent) error {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.ID, b); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	for _, ev := range recent {
+		if err := writeEvent(ev); err != nil {
+			return
+		}
+	}
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			if providerFilter != "" && ev.Provider != providerFilter {
+				continue
+			}
+			if err := writeEvent(ev); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) recordRequest(r *http.Request, start time.Time, providerName string, status int, forceRefresh bool, source string, expiresAt *time.Time, errMsg string) {
+	s.events.Record(lease.RequestEvent{
+		Time:         start.UTC(),
+		Method:       r.Method,
+		Path:         r.URL.Path,
+		Provider:     providerName,
+		RemoteAddr:   clientRemoteAddr(r),
+		Status:       status,
+		DurationMs:   time.Since(start).Milliseconds(),
+		ForceRefresh: forceRefresh,
+		Source:       source,
+		ExpiresAt:    expiresAt,
+		Error:        errMsg,
+	})
+}
+
+func clientRemoteAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first, _, _ := strings.Cut(xff, ","); strings.TrimSpace(first) != "" {
+				return strings.TrimSpace(first)
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			return xri
+		}
+	}
+	return host
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

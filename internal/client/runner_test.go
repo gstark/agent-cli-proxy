@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gstark/agent-cli-proxy/internal/config"
+	"github.com/gstark/agent-cli-proxy/internal/lease"
 	"github.com/gstark/agent-cli-proxy/internal/provider"
 	"github.com/gstark/agent-cli-proxy/internal/server"
 )
@@ -154,5 +155,45 @@ func TestEndToEndPrepareAndExecuteClaudeAndCodex(t *testing.T) {
 	expectedADCPath := filepath.Join(tmp, "cache", "runtime", "antigravity", "antigravity-adc.json")
 	if !strings.Contains(gotAgy, "ADC=true") || !strings.Contains(gotAgy, "GAC="+expectedADCPath) {
 		t.Fatalf("unexpected fake agy output: %q", gotAgy)
+	}
+
+	// 4. Client FetchLogs and StreamLogs receive recorded + live events.
+	c := New(config.ClientConfig{
+		ServerURL: ts.URL,
+		AuthToken: "proxy-token-xyz",
+		Timeout:   config.Duration{Duration: 5 * time.Second},
+	})
+	snap, err := c.FetchLogs(context.Background(), LogOptions{Tail: 10})
+	if err != nil {
+		t.Fatalf("FetchLogs failed: %v", err)
+	}
+	if len(snap) != 3 {
+		t.Fatalf("expected 3 recorded lease events, got %d", len(snap))
+	}
+
+	streamCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var streamedCount int
+	err = c.StreamLogs(streamCtx, LogOptions{Tail: 1, Provider: "claude"}, func(ev lease.RequestEvent) error {
+		streamedCount++
+		if streamedCount == 1 {
+			// Trigger one live lease request while streaming.
+			go func() {
+				_, _ = c.FetchLease(context.Background(), "claude", true)
+			}()
+			return nil
+		}
+		if !ev.ForceRefresh {
+			t.Errorf("expected live event with force_refresh=true, got %+v", ev)
+		}
+		cancel()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamLogs failed: %v", err)
+	}
+	if streamedCount != 2 {
+		t.Fatalf("expected 2 streamed events (1 backlog + 1 live), got %d", streamedCount)
 	}
 }

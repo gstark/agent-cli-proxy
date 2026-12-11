@@ -11,6 +11,7 @@ Central box: `agent-cli-proxy server`
   • Native CLIs logged in once (holds refresh tokens; never leaves box)
   • POST /v1/lease/:provider  -> short-lived access credentials
   • GET  /v1/status           -> provider health & expiry
+  • GET  /v1/logs             -> live SSE request log stream
           ▲
           │  HTTPS / Tailscale + single Bearer token
           │
@@ -115,6 +116,17 @@ Verify connectivity:
 
 ```bash
 ./agent-cli-proxy status
+```
+
+Live-tail incoming requests (works directly on the central Linux box using `server.json`, or remotely from any client machine):
+
+```bash
+# Stream recent + incoming requests live (Ctrl-C to exit)
+agent-cli-proxy logs
+
+# Filter to one provider, or print recent requests and exit
+agent-cli-proxy logs --provider codex
+agent-cli-proxy logs --follow=false -n 50 --json
 ```
 
 ### Option A: Point your T3 Code fork at `agent-cli-proxy` directly

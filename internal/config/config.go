@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -224,6 +225,59 @@ func LoadClientConfig(path string) (ClientConfig, error) {
 		return ClientConfig{}, errors.New("client auth_token is required (set AGENT_CLI_PROXY_TOKEN or client.json)")
 	}
 	return cfg, nil
+}
+
+// ClientConfigFromServer derives a local ClientConfig that targets the broker
+// described by a ServerConfig (so commands like `logs` and `status` work right
+// on the central server without needing a separate client.json).
+func ClientConfigFromServer(sc ServerConfig) ClientConfig {
+	scheme := "http"
+	if sc.TLSCertFile != "" || sc.TLSKeyFile != "" {
+		scheme = "https"
+	}
+	addr := strings.TrimSpace(sc.Listen)
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "127.0.0.1"
+		}
+		addr = net.JoinHostPort(host, port)
+	}
+	return ClientConfig{
+		ServerURL:   scheme + "://" + addr,
+		AuthToken:   sc.AuthTokens[0],
+		CacheDir:    DefaultCacheDir(),
+		MaxCacheTTL: Duration{Duration: 10 * time.Minute},
+		CacheSkew:   Duration{Duration: 2 * time.Minute},
+		Timeout:     Duration{Duration: 30 * time.Second},
+	}
+}
+
+// LoadAdminClientConfig loads a ClientConfig for admin commands (`logs`, `status`).
+// If serverConfigPath is provided, it connects directly to that server. Otherwise
+// it tries LoadClientConfig first, falling back to server.json on the server host.
+func LoadAdminClientConfig(clientConfigPath, serverConfigPath string) (ClientConfig, error) {
+	if serverConfigPath != "" {
+		sc, err := LoadServerConfig(serverConfigPath)
+		if err != nil {
+			return ClientConfig{}, err
+		}
+		return ClientConfigFromServer(sc), nil
+	}
+	cfg, clientErr := LoadClientConfig(clientConfigPath)
+	if clientErr == nil {
+		return cfg, nil
+	}
+	if clientConfigPath != "" {
+		return ClientConfig{}, clientErr
+	}
+	if sc, serverErr := LoadServerConfig(""); serverErr == nil {
+		return ClientConfigFromServer(sc), nil
+	}
+	return ClientConfig{}, clientErr
 }
 
 func nonEmptyStrings(in []string) []string {
