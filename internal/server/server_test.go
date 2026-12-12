@@ -5,8 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -198,5 +202,110 @@ func TestServerLogsSnapshotAndLiveStream(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for live SSE event")
+	}
+}
+
+func TestServerAntigravityNestedOAuthKeepsCredentialsOutOfStatusAndLogs(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "antigravity-oauth-token")
+	const (
+		synthAccess  = "ya29.server-nested-access-secret"
+		synthRefresh = "1//server-nested-refresh-secret"
+	)
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	raw, err := json.Marshal(map[string]any{
+		"token": map[string]any{
+			"access_token":  synthAccess,
+			"refresh_token": synthRefresh,
+			"token_type":    "Bearer",
+			"expiry":        future.Format(time.RFC3339),
+			"expires_in":    3599,
+		},
+		"auth_method":    "oauth-personal",
+		"id_token_email": "dev@example.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, allowForwarding := range []bool{false, true} {
+		p, err := provider.NewAntigravity("antigravity", config.ProviderConfig{
+			Mode:                        "oauth_file",
+			AuthMethod:                  "oauth-personal",
+			TokenPath:                   tokPath,
+			AllowRefreshTokenForwarding: allowForwarding,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var slogBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&slogBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		srv := New([]string{"broker-auth-secret"}, map[string]provider.Provider{"antigravity": p}, logger)
+		ts := httptest.NewServer(srv.Handler())
+
+		statusReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/status", nil)
+		statusReq.Header.Set("Authorization", "Bearer broker-auth-secret")
+		statusResp, err := http.DefaultClient.Do(statusReq)
+		if err != nil {
+			ts.Close()
+			t.Fatal(err)
+		}
+		statusBody, err := io.ReadAll(statusResp.Body)
+		statusResp.Body.Close()
+		if err != nil {
+			ts.Close()
+			t.Fatal(err)
+		}
+		if statusResp.StatusCode != http.StatusOK {
+			ts.Close()
+			t.Fatalf("allow=%v: expected 200 on /v1/status, got %d", allowForwarding, statusResp.StatusCode)
+		}
+
+		leaseReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/lease/antigravity", bytes.NewBufferString(`{}`))
+		leaseReq.Header.Set("Authorization", "Bearer broker-auth-secret")
+		leaseResp, err := http.DefaultClient.Do(leaseReq)
+		if err != nil {
+			ts.Close()
+			t.Fatal(err)
+		}
+		leaseResp.Body.Close()
+		expectedLeaseCode := http.StatusServiceUnavailable
+		if allowForwarding {
+			expectedLeaseCode = http.StatusOK
+		}
+		if leaseResp.StatusCode != expectedLeaseCode {
+			ts.Close()
+			t.Fatalf("allow=%v: expected %d on /v1/lease/antigravity, got %d", allowForwarding, expectedLeaseCode, leaseResp.StatusCode)
+		}
+
+		logsReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/logs?follow=false&tail=10", nil)
+		logsReq.Header.Set("Authorization", "Bearer broker-auth-secret")
+		logsResp, err := http.DefaultClient.Do(logsReq)
+		if err != nil {
+			ts.Close()
+			t.Fatal(err)
+		}
+		logsBody, err := io.ReadAll(logsResp.Body)
+		logsResp.Body.Close()
+		ts.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, leak := range []string{synthAccess, synthRefresh} {
+			if strings.Contains(string(statusBody), leak) {
+				t.Fatalf("allow=%v: /v1/status leaked %q: %s", allowForwarding, leak, string(statusBody))
+			}
+			if strings.Contains(string(logsBody), leak) {
+				t.Fatalf("allow=%v: /v1/logs leaked %q: %s", allowForwarding, leak, string(logsBody))
+			}
+			if strings.Contains(slogBuf.String(), leak) {
+				t.Fatalf("allow=%v: server slog leaked %q: %s", allowForwarding, leak, slogBuf.String())
+			}
+		}
 	}
 }

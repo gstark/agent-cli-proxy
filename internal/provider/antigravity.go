@@ -368,9 +368,20 @@ func (p *AntigravityProvider) readOAuthFile() (antigravityOAuthMeta, string, err
 		return antigravityOAuthMeta{}, lease.StatusMisconfigured, errors.New("antigravity OAuth token file is empty")
 	}
 
-	accessToken := strings.TrimSpace(stringField(raw, "access_token"))
-	refreshToken := strings.TrimSpace(stringField(raw, "refresh_token"))
-	privateKey := strings.TrimSpace(stringField(raw, "private_key"))
+	tokenObj, _ := raw["token"].(map[string]any)
+
+	accessToken := firstNonEmpty(
+		stringField(tokenObj, "access_token"),
+		stringField(raw, "access_token"),
+	)
+	refreshToken := firstNonEmpty(
+		stringField(tokenObj, "refresh_token"),
+		stringField(raw, "refresh_token"),
+	)
+	privateKey := firstNonEmpty(
+		stringField(tokenObj, "private_key"),
+		stringField(raw, "private_key"),
+	)
 	hasRefresh := refreshToken != "" || privateKey != ""
 
 	if !hasRefresh && accessToken == "" {
@@ -378,14 +389,24 @@ func (p *AntigravityProvider) readOAuthFile() (antigravityOAuthMeta, string, err
 	}
 
 	email := firstNonEmpty(
+		stringField(raw, "id_token_email"),
 		stringField(raw, "email"),
 		stringField(raw, "account_email"),
 		stringField(raw, "client_email"),
+		stringField(tokenObj, "id_token_email"),
+		stringField(tokenObj, "email"),
+		stringField(tokenObj, "account_email"),
+		stringField(tokenObj, "client_email"),
 	)
-	projectID := strings.TrimSpace(stringField(raw, "project_id"))
+	projectID := firstNonEmpty(
+		stringField(raw, "project_id"),
+		stringField(tokenObj, "project_id"),
+	)
 
 	var exp *time.Time
-	if t, ok := parseTimestampField(raw, "expiry", "expires_at", "expiresAt"); ok {
+	if t, ok := parseTimestampField(tokenObj, "expiry", "expires_at", "expiresAt"); ok {
+		exp = &t
+	} else if t, ok := parseTimestampField(raw, "expiry", "expires_at", "expiresAt"); ok {
 		exp = &t
 	} else if accessToken != "" {
 		if t, ok := ParseJWTExpiry(accessToken); ok {
@@ -648,10 +669,10 @@ func parseTimestampField(m map[string]any, keys ...string) (time.Time, bool) {
 			if s == "" {
 				continue
 			}
-			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil && !t.IsZero() {
 				return t.UTC(), true
 			}
-			if t, err := time.Parse(time.RFC3339, s); err == nil {
+			if t, err := time.Parse(time.RFC3339, s); err == nil && !t.IsZero() {
 				return t.UTC(), true
 			}
 		case float64:

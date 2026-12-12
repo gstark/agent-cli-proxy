@@ -268,6 +268,211 @@ func TestAntigravityOAuthFileAccessTokenOnlyExpiry(t *testing.T) {
 	}
 }
 
+func TestAntigravityOAuthFileNestedTokenExpiry(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "antigravity-oauth-token")
+	future := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	const synthAccess = "ya29.synthetic-nested-access-secret"
+
+	doc := map[string]any{
+		"token": map[string]any{
+			"access_token": synthAccess,
+			"token_type":   "Bearer",
+			"expiry":       future.Format(time.RFC3339),
+			"expires_in":   3599,
+		},
+		"auth_method":    "oauth-personal",
+		"id_token_email": "nested@example.com",
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := NewAntigravity("antigravity", config.ProviderConfig{
+		Mode:      "oauth_file",
+		TokenPath: tokPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := p.Status(context.Background())
+	if !st.Healthy || st.StatusReason != lease.StatusOK || st.AccountEmail != "nested@example.com" {
+		t.Fatalf("unexpected status for valid nested access token: %+v", st)
+	}
+	if st.ExpiresAt == nil || !st.ExpiresAt.Equal(future) {
+		t.Fatalf("expected status ExpiresAt=%v, got %v", future, st.ExpiresAt)
+	}
+	stJSON, _ := json.Marshal(st)
+	if strings.Contains(string(stJSON), synthAccess) {
+		t.Fatalf("status response leaked access_token: %s", string(stJSON))
+	}
+
+	l, err := p.Lease(context.Background(), false)
+	if err != nil {
+		t.Fatalf("nested access-token-only Lease should succeed: %v", err)
+	}
+	if l.ExpiresAt == nil || !l.ExpiresAt.Equal(future) {
+		t.Fatalf("expected lease ExpiresAt=%v, got %v", future, l.ExpiresAt)
+	}
+	if l.AccountEmail != "nested@example.com" {
+		t.Fatalf("expected AccountEmail=nested@example.com, got %q", l.AccountEmail)
+	}
+	if len(l.Files) < 1 || l.Files[0].Content != string(raw) {
+		t.Fatalf("expected lease token file to preserve nested JSON verbatim, got %+v", l.Files)
+	}
+
+	// Expired nested access token without refresh_token -> login_required and lease fails.
+	p.now = func() time.Time { return future.Add(time.Minute) }
+	stExp := p.Status(context.Background())
+	if stExp.Healthy || stExp.StatusReason != lease.StatusLoginRequired {
+		t.Fatalf("expected login_required for expired nested token, got %+v", stExp)
+	}
+	if stExp.ExpiresAt == nil || !stExp.ExpiresAt.Equal(future) {
+		t.Fatalf("expected expired status ExpiresAt=%v, got %v", future, stExp.ExpiresAt)
+	}
+	if _, err := p.Lease(context.Background(), false); err == nil {
+		t.Fatalf("expected expired nested token Lease to fail")
+	} else if strings.Contains(err.Error(), synthAccess) {
+		t.Fatalf("expired Lease error leaked access_token: %v", err)
+	}
+}
+
+func TestAntigravityOAuthFileNestedRefreshTokenForwarding(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "antigravity-oauth-token")
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	const (
+		synthAccess  = "ya29.synthetic-access-secret"
+		synthRefresh = "1//synthetic-refresh-secret"
+	)
+
+	doc := map[string]any{
+		"token": map[string]any{
+			"access_token":  synthAccess,
+			"refresh_token": synthRefresh,
+			"token_type":    "Bearer",
+			"expiry":        future.Format(time.RFC3339),
+			"expires_in":    3599,
+		},
+		"auth_method":    "oauth-personal",
+		"id_token_email": "dev@example.com",
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Forwarding disabled -> both Status and Lease reject token.refresh_token without leaking secrets.
+	pDisallowed, err := NewAntigravity("antigravity", config.ProviderConfig{
+		Mode:      "oauth_file",
+		TokenPath: tokPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stDisallowed := pDisallowed.Status(context.Background())
+	if stDisallowed.Healthy || stDisallowed.StatusReason != lease.StatusMisconfigured || stDisallowed.AccountEmail != "dev@example.com" {
+		t.Fatalf("expected misconfigured status when forwarding disabled, got %+v", stDisallowed)
+	}
+	if !strings.Contains(stDisallowed.Error, "allow_refresh_token_forwarding") {
+		t.Fatalf("expected allow_refresh_token_forwarding guidance, got %q", stDisallowed.Error)
+	}
+	stDisallowedJSON, _ := json.Marshal(stDisallowed)
+	if strings.Contains(string(stDisallowedJSON), synthAccess) || strings.Contains(string(stDisallowedJSON), synthRefresh) {
+		t.Fatalf("disallowed status leaked credentials: %s", string(stDisallowedJSON))
+	}
+
+	if _, err := pDisallowed.Lease(context.Background(), false); err == nil {
+		t.Fatalf("expected Lease to reject nested token.refresh_token when forwarding is disabled")
+	} else {
+		if !strings.Contains(err.Error(), "allow_refresh_token_forwarding") {
+			t.Fatalf("unexpected Lease rejection error: %v", err)
+		}
+		if strings.Contains(err.Error(), synthAccess) || strings.Contains(err.Error(), synthRefresh) {
+			t.Fatalf("Lease rejection error leaked credentials: %v", err)
+		}
+	}
+
+	// 2. Forwarding enabled -> healthy status, parsed expiry, and lease preserves the nested agy file structure.
+	pAllowed, err := NewAntigravity("antigravity", config.ProviderConfig{
+		Mode:                        "oauth_file",
+		AuthMethod:                  "oauth-personal",
+		TokenPath:                   tokPath,
+		AllowRefreshTokenForwarding: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta, reason, err := pAllowed.readOAuthFile()
+	if err != nil || reason != lease.StatusOK {
+		t.Fatalf("readOAuthFile failed: reason=%q err=%v", reason, err)
+	}
+	if meta.ExpiresAt == nil || !meta.ExpiresAt.Equal(future) {
+		t.Fatalf("expected parsed nested token.expiry=%v, got %v", future, meta.ExpiresAt)
+	}
+	if !meta.HasRefresh {
+		t.Fatalf("expected HasRefresh=true for nested token.refresh_token")
+	}
+
+	stAllowed := pAllowed.Status(context.Background())
+	if !stAllowed.Healthy || stAllowed.StatusReason != lease.StatusOK || stAllowed.AccountEmail != "dev@example.com" {
+		t.Fatalf("expected healthy status when forwarding enabled, got %+v", stAllowed)
+	}
+	stAllowedJSON, _ := json.Marshal(stAllowed)
+	if strings.Contains(string(stAllowedJSON), synthAccess) || strings.Contains(string(stAllowedJSON), synthRefresh) {
+		t.Fatalf("healthy status leaked credentials: %s", string(stAllowedJSON))
+	}
+
+	l, err := pAllowed.Lease(context.Background(), false)
+	if err != nil {
+		t.Fatalf("allowed nested Lease failed: %v", err)
+	}
+	if l.AccountEmail != "dev@example.com" || l.AuthMethod != "oauth-personal" || l.StatusReason != lease.StatusOK {
+		t.Fatalf("unexpected lease metadata: %+v", l)
+	}
+	if len(l.Files) != 2 || l.Files[0].Target != lease.TargetAntigravityAuth || l.Files[0].Name != "antigravity-oauth-token" {
+		t.Fatalf("unexpected lease files: %+v", l.Files)
+	}
+
+	var leasedDoc map[string]any
+	if err := json.Unmarshal([]byte(l.Files[0].Content), &leasedDoc); err != nil {
+		t.Fatalf("leased token file is not valid JSON: %v", err)
+	}
+	if leasedDoc["auth_method"] != "oauth-personal" || leasedDoc["id_token_email"] != "dev@example.com" {
+		t.Fatalf("expected root auth_method and id_token_email to be preserved, got %+v", leasedDoc)
+	}
+	leasedTok, ok := leasedDoc["token"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested token object to be preserved, got %+v", leasedDoc)
+	}
+	if leasedTok["access_token"] != synthAccess ||
+		leasedTok["refresh_token"] != synthRefresh ||
+		leasedTok["token_type"] != "Bearer" ||
+		leasedTok["expiry"] != future.Format(time.RFC3339) ||
+		leasedTok["expires_in"] != float64(3599) {
+		t.Fatalf("expected nested token fields to be preserved, got %+v", leasedTok)
+	}
+
+	// Even if cached access_token expiry is in the past, refresh_token keeps status healthy and lease usable.
+	pAllowed.now = func() time.Time { return future.Add(24 * time.Hour) }
+	if stStale := pAllowed.Status(context.Background()); !stStale.Healthy || stStale.StatusReason != lease.StatusOK {
+		t.Fatalf("expected healthy status with refresh_token after access_token expiry, got %+v", stStale)
+	}
+	if _, err := pAllowed.Lease(context.Background(), false); err != nil {
+		t.Fatalf("expected Lease to succeed with refresh_token after access_token expiry: %v", err)
+	}
+}
+
 func TestAntigravityAPIKeyAndAgentPlatform(t *testing.T) {
 	pKey, err := NewAntigravity("antigravity", config.ProviderConfig{
 		Mode:    "api_key",
