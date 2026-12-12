@@ -99,12 +99,25 @@ func (r *Runner) Prepare(ctx context.Context, opts RunOptions) (PreparedExec, er
 		binSpec = defaultBinaryForProvider(opts.Provider, providerName)
 	}
 
-	binPath, err := resolveRealBinary(binSpec)
+	binPath, err := resolveLocalBinary(binSpec, opts.Provider, providerName)
 	if err != nil {
 		return PreparedExec{}, fmt.Errorf("resolve local CLI binary %q: %w", binSpec, err)
 	}
 
-	env := buildChildEnv(os.Environ(), l.Env, l.UnsetEnv, filePaths)
+	leaseEnv := make(map[string]string, len(l.Env)+2)
+	for k, v := range l.Env {
+		leaseEnv[k] = v
+	}
+	if hasLeaseTarget(l.Files, lease.TargetAntigravityAuth) {
+		if _, ok := leaseEnv["AGY_ACP_FORCE_FILE_STORAGE"]; !ok {
+			leaseEnv["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
+		}
+		if _, ok := leaseEnv["SSH_CONNECTION"]; !ok && os.Getenv("SSH_CONNECTION") == "" {
+			leaseEnv["SSH_CONNECTION"] = "127.0.0.1 0 127.0.0.1 0"
+		}
+	}
+
+	env := buildChildEnv(os.Environ(), leaseEnv, l.UnsetEnv, filePaths)
 	argv := append([]string{binPath}, opts.Args...)
 	return PreparedExec{
 		BinaryPath: binPath,
@@ -139,6 +152,14 @@ func (r *Runner) materializeFiles(providerName string, files []lease.File) (map[
 				codexHome = config.ExpandPath(codexHome)
 			}
 			dest = filepath.Join(codexHome, f.Name)
+		case lease.TargetAntigravityAuth:
+			geminiHome := os.Getenv("GEMINI_HOME")
+			if geminiHome == "" {
+				geminiHome = config.ExpandPath("~/.gemini")
+			} else {
+				geminiHome = config.ExpandPath(geminiHome)
+			}
+			dest = filepath.Join(geminiHome, "antigravity-acp", f.Name)
 		case lease.TargetEphemeral:
 			dest = filepath.Join(r.cfg.CacheDir, "runtime", providerName, f.Name)
 		default:
@@ -150,6 +171,39 @@ func (r *Runner) materializeFiles(providerName string, files []lease.File) (map[
 		out[f.Name] = dest
 	}
 	return out, nil
+}
+
+func hasLeaseTarget(files []lease.File, target string) bool {
+	for _, f := range files {
+		if f.Target == target {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveLocalBinary(binSpec, requested, resolved string) (string, error) {
+	binPath, err := resolveRealBinary(binSpec)
+	if err == nil {
+		return binPath, nil
+	}
+	// When no explicit binary path was configured for antigravity, try the alternate
+	// executable name ("antigravity" <-> "agy") so both standalone CLI and T3 binaries work.
+	if resolved == "antigravity" && !strings.ContainsRune(binSpec, os.PathSeparator) {
+		var alt string
+		switch binSpec {
+		case "agy":
+			alt = "antigravity"
+		case "antigravity":
+			alt = "agy"
+		}
+		if alt != "" {
+			if altPath, altErr := resolveRealBinary(alt); altErr == nil {
+				return altPath, nil
+			}
+		}
+	}
+	return "", err
 }
 
 func defaultBinaryForProvider(requested, resolved string) string {

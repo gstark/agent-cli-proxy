@@ -63,10 +63,11 @@ func TestEndToEndPrepareAndExecuteClaudeAndCodex(t *testing.T) {
 				AuthPath: codexServerAuth,
 			},
 			"antigravity": {
-				Type:         "antigravity",
-				Mode:         "adc",
-				ADCPath:      adcServerFile,
-				CloudProject: "demo-proj",
+				Type:                        "antigravity",
+				Mode:                        "adc",
+				ADCPath:                     adcServerFile,
+				CloudProject:                "demo-proj",
+				AllowRefreshTokenForwarding: true,
 			},
 		},
 	})
@@ -195,5 +196,108 @@ func TestEndToEndPrepareAndExecuteClaudeAndCodex(t *testing.T) {
 	}
 	if streamedCount != 2 {
 		t.Fatalf("expected 2 streamed events (1 backlog + 1 live), got %d", streamedCount)
+	}
+}
+
+func TestAntigravityOAuthFileMaterializationAndEnv(t *testing.T) {
+	tmp := t.TempDir()
+
+	serverTokPath := filepath.Join(tmp, "antigravity-oauth-token")
+	if err := os.WriteFile(serverTokPath, []byte(`{"access_token":"ya29.live","refresh_token":"1//multi-use","email":"dev@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := provider.BuildRegistry(config.ServerConfig{
+		AuthTokens: []string{"proxy-tok"},
+		Providers: map[string]config.ProviderConfig{
+			"antigravity": {
+				Type:                        "antigravity",
+				Mode:                        "oauth_file",
+				AuthMethod:                  "oauth-personal",
+				TokenPath:                   serverTokPath,
+				AllowRefreshTokenForwarding: true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New([]string{"proxy-tok"}, reg, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	fakeBin := filepath.Join(tmp, "fake-agy")
+	fakeScript := "#!/bin/sh\n" +
+		`echo "FORCE=$AGY_ACP_FORCE_FILE_STORAGE SSH=$SSH_CONNECTION"` + "\n"
+	if err := os.WriteFile(fakeBin, []byte(fakeScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	clientGeminiHome := filepath.Join(tmp, "client-gemini-home")
+	t.Setenv("GEMINI_HOME", clientGeminiHome)
+	t.Setenv("SSH_CONNECTION", "")
+
+	runner := NewRunner(config.ClientConfig{
+		ServerURL:   ts.URL,
+		AuthToken:   "proxy-tok",
+		CacheDir:    filepath.Join(tmp, "cache"),
+		MaxCacheTTL: config.Duration{Duration: 5 * time.Minute},
+		CacheSkew:   config.Duration{Duration: 1 * time.Minute},
+		Timeout:     config.Duration{Duration: 5 * time.Second},
+	})
+
+	prep, err := runner.Prepare(context.Background(), RunOptions{
+		Provider: "antigravity",
+		Binary:   fakeBin,
+	})
+	if err != nil {
+		t.Fatalf("Prepare antigravity oauth_file failed: %v", err)
+	}
+
+	// Verify materialized files under $GEMINI_HOME/antigravity-acp/.
+	tokBytes, err := os.ReadFile(filepath.Join(clientGeminiHome, "antigravity-acp", "antigravity-oauth-token"))
+	if err != nil {
+		t.Fatalf("expected materialized antigravity-oauth-token: %v", err)
+	}
+	if !strings.Contains(string(tokBytes), "ya29.live") {
+		t.Fatalf("unexpected token file content: %s", string(tokBytes))
+	}
+	settingsBytes, err := os.ReadFile(filepath.Join(clientGeminiHome, "antigravity-acp", "settings.json"))
+	if err != nil {
+		t.Fatalf("expected materialized settings.json: %v", err)
+	}
+	if !strings.Contains(string(settingsBytes), `"oauth-personal"`) {
+		t.Fatalf("unexpected settings.json content: %s", string(settingsBytes))
+	}
+
+	// Verify injected headless file-storage env vars.
+	cmd := exec.Command(prep.BinaryPath, prep.Argv[1:]...)
+	cmd.Env = prep.Env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run fake agy failed: %v (%s)", err, string(out))
+	}
+	got := strings.TrimSpace(string(out))
+	if got != "FORCE=1 SSH=127.0.0.1 0 127.0.0.1 0" {
+		t.Fatalf("unexpected env output: %q", got)
+	}
+
+	// If SSH_CONNECTION is already set, preserve it instead of overwriting.
+	t.Setenv("SSH_CONNECTION", "10.0.0.2 54321 10.0.0.1 22")
+	prepSSH, err := runner.Prepare(context.Background(), RunOptions{
+		Provider: "antigravity",
+		Binary:   fakeBin,
+	})
+	if err != nil {
+		t.Fatalf("Prepare with existing SSH_CONNECTION failed: %v", err)
+	}
+	cmdSSH := exec.Command(prepSSH.BinaryPath, prepSSH.Argv[1:]...)
+	cmdSSH.Env = prepSSH.Env
+	outSSH, err := cmdSSH.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run fake agy with SSH_CONNECTION failed: %v (%s)", err, string(outSSH))
+	}
+	if strings.TrimSpace(string(outSSH)) != "FORCE=1 SSH=10.0.0.2 54321 10.0.0.1 22" {
+		t.Fatalf("expected existing SSH_CONNECTION to be preserved, got %q", strings.TrimSpace(string(outSSH)))
 	}
 }

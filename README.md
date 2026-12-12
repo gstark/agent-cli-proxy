@@ -60,9 +60,18 @@ Authenticate the native CLIs once on your central machine:
 
 - **Claude Code:** Run `claude setup-token` and save the token to `~/.config/agent-cli-proxy/claude.token` (`chmod 600`), **or** log in with `claude auth login` and use `"mode": "credentials_file"` (reads `~/.claude/.credentials.json` and strips `refreshToken`).
 - **Codex:** Run `codex login`. The server reads `~/.codex/auth.json`, parses the JWT `exp`, and serves a sanitized `auth.json` **without `refresh_token`** so client machines never race and invalidate Codex's single-use rotating refresh token.
-- **Antigravity (`agy`):**
-  - Supports documented non-interactive modes out of the box: `"mode": "adc"` (GCP Application Default Credentials via `AGY_ADC_AUTH=true` + `GOOGLE_APPLICATION_CREDENTIALS`), `"mode": "api_key"` (`GEMINI_API_KEY`), and `"mode": "command"` (a pluggable server-side script outputting a Lease JSON object).
-  - **Note on personal Google account OAuth:** Consumer Google logins in `agy` are stored in the OS keyring and do not currently expose a documented token-injection env var like `CLAUDE_CODE_OAUTH_TOKEN`. For headless multi-machine brokering of Antigravity, use GCP ADC (`gcloud auth application-default login`), `GEMINI_API_KEY`, or a `"mode": "command"` hook if your environment provides a credential file/env path.
+- **Antigravity (`agy` / `antigravity acp`):**
+  - **Personal Google account / Gemini Enterprise (`"mode": "oauth_file"`):** Log in once headlessly on the central server with file-backed token storage:
+    ```bash
+    SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" AGY_ACP_FORCE_FILE_STORAGE=1 agy acp --login
+    ```
+    Point `token_path` at `~/.gemini/antigravity-acp/antigravity-oauth-token` (or legacy `acp_token.json`) and set `"auth_method": "oauth-personal"` (or `"oauth-business"` with `cloud_project` + `cloud_location`).
+    - Because Google OAuth2 refresh tokens are multi-use and non-rotating (unlike Codex), forwarding a token file containing a `refresh_token` does not cause rotation races — **however**, it still leaves the central box with broader blast radius, so raw refresh-token forwarding is **gated behind `"allow_refresh_token_forwarding": true`** (rejected by default).
+    - Standalone `agent-cli-proxy run antigravity` materializes `antigravity_auth` files into `$GEMINI_HOME/antigravity-acp/` and injects `AGY_ACP_FORCE_FILE_STORAGE=1` + `SSH_CONNECTION` (when unset) to bypass the OS keyring. T3 Code materializes `antigravity_auth` into its own isolated per-instance profile directory.
+  - **GCP ADC (`"mode": "adc"`):** Uses `gcloud auth application-default login` (`AGY_ADC_AUTH=true` + `GOOGLE_APPLICATION_CREDENTIALS` + `GOOGLE_CLOUD_QUOTA_PROJECT`/`GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION`). Because `agy` uses Go's standard ADC loader (which requires raw ADC JSON containing long-lived `refresh_token` or `private_key` material), raw forwarding is also gated behind `"allow_refresh_token_forwarding": true`.
+  - **Gemini API key (`"mode": "api_key"`):** Emits `GEMINI_API_KEY` (+ optional `GOOGLE_GEMINI_BASE_URL`, unsets `GOOGLE_API_KEY` by default) with `auth_method: "gemini-api-key"`.
+  - **Vertex / Agent Platform (`"mode": "agent_platform"`):** Emits `GOOGLE_API_KEY` (Express) or ADC (Standard) plus `GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION` and `settings.json` with `auth.type: "agent-platform"`.
+  - **Custom hook (`"mode": "command"`):** Pluggable server-side script outputting a Lease JSON object.
 
 Generate a starter server config (with a random 32-byte bearer token):
 
@@ -85,7 +94,7 @@ Linux is the cleanest host for the central broker because Claude Code stores `~/
 1. **Authenticate CLIs over SSH once:**
    - Claude: `claude setup-token` (recommended; save to `~/.config/agent-cli-proxy/claude.token` with `chmod 600`) or `claude auth login` (writes `~/.claude/.credentials.json`).
    - Codex: `codex login --device-auth` (writes `~/.codex/auth.json`).
-   - Antigravity: `gcloud auth application-default login --no-launch-browser` (for `"mode": "adc"`) or configure `GEMINI_API_KEY`.
+   - Antigravity: `SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" AGY_ACP_FORCE_FILE_STORAGE=1 agy acp --login` (for `"mode": "oauth_file"`), `gcloud auth application-default login --no-launch-browser` (for `"mode": "adc"`), or configure `GEMINI_API_KEY` / `GOOGLE_API_KEY`.
 2. **Install the binary and user service:**
    ```bash
    make dist
@@ -155,11 +164,11 @@ This creates symlinks (`~/.local/share/agent-cli-proxy/shims/{claude,codex,agy}`
 | --- | --- | --- | --- |
 | `claude` | `setup_token`, `credentials_file` | `CLAUDE_CODE_OAUTH_TOKEN` (unsets `ANTHROPIC_API_KEY` by default) | `setup_token` needs no refresh; `credentials_file` supports `refresh_cmd` |
 | `codex` | `auth_json`, `api_key` | Atomic `$CODEX_HOME/auth.json` (no `refresh_token`) or `OPENAI_API_KEY` | Preserves local `config.toml` and `sessions/` |
-| `antigravity` | `adc`, `api_key`, `command` | `AGY_ADC_AUTH=true` + ephemeral `GOOGLE_APPLICATION_CREDENTIALS`, or `GEMINI_API_KEY` | `agy` / `antigravity-acp` alias to `antigravity` |
+| `antigravity` | `oauth_file`, `adc`, `api_key`, `agent_platform`, `command` | `$GEMINI_HOME/antigravity-acp/{token,settings.json}` (`antigravity_auth`), `AGY_ADC_AUTH=true` + ephemeral ADC, `GEMINI_API_KEY`, or `GOOGLE_API_KEY` | `agy` / `antigravity-acp` alias to `antigravity`; raw refresh/ADC forwarding requires `allow_refresh_token_forwarding: true` |
 | custom (`static`, `command`) | `env` / `exec` | Arbitrary `env`, `unset_env`, ephemeral files via `{{file:<name>}}` | Extensible to any other CLI |
 
 ## Security Notes
 
 - Always serve over **Tailscale** or **HTTPS** (`tls_cert_file`/`tls_key_file` or reverse proxy); bearer tokens and leased access tokens travel in HTTP headers/bodies.
-- Long-lived refresh tokens stay strictly on the central server.
-- Lease files and client cache files are written atomically with `0600` permissions in `0700` directories; the client rejects any lease file target outside `codex_auth` and its own runtime cache dir.
+- Long-lived refresh tokens stay strictly on the central server by default (Antigravity `oauth_file` and `adc` reject raw refresh-token / service-account forwarding unless `"allow_refresh_token_forwarding": true` is explicitly configured).
+- Lease files and client cache files are written atomically with `0600` permissions in `0700` directories; the client rejects any lease file target outside `codex_auth`, `antigravity_auth`, and its own runtime cache dir.

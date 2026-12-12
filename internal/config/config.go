@@ -56,25 +56,28 @@ type ServerConfig struct {
 
 // ProviderConfig configures one provider adapter on the central server.
 type ProviderConfig struct {
-	Type            string            `json:"type"` // "claude", "codex", "antigravity", "static", "command"
-	Mode            string            `json:"mode,omitempty"`
-	CredentialsPath string            `json:"credentials_path,omitempty"`
-	AuthPath        string            `json:"auth_path,omitempty"`
-	ADCPath         string            `json:"adc_path,omitempty"`
-	Token           string            `json:"token,omitempty"`
-	TokenEnv        string            `json:"token_env,omitempty"`
-	TokenFile       string            `json:"token_file,omitempty"`
-	UnsetAPIKey     *bool             `json:"unset_api_key,omitempty"`
-	BaseURL         string            `json:"base_url,omitempty"`
-	CloudProject    string            `json:"cloud_project,omitempty"`
-	CloudLocation   string            `json:"cloud_location,omitempty"`
-	RefreshCmd      []string          `json:"refresh_cmd,omitempty"`
-	RefreshMargin   Duration          `json:"refresh_margin,omitempty"`
-	RefreshTimeout  Duration          `json:"refresh_timeout,omitempty"`
-	Command         []string          `json:"command,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	UnsetEnv        []string          `json:"unset_env,omitempty"`
-	CacheTTL        Duration          `json:"cache_ttl,omitempty"`
+	Type                        string            `json:"type"` // "claude", "codex", "antigravity", "static", "command"
+	Mode                        string            `json:"mode,omitempty"`
+	AuthMethod                  string            `json:"auth_method,omitempty"`
+	CredentialsPath             string            `json:"credentials_path,omitempty"`
+	AuthPath                    string            `json:"auth_path,omitempty"`
+	TokenPath                   string            `json:"token_path,omitempty"`
+	ADCPath                     string            `json:"adc_path,omitempty"`
+	Token                       string            `json:"token,omitempty"`
+	TokenEnv                    string            `json:"token_env,omitempty"`
+	TokenFile                   string            `json:"token_file,omitempty"`
+	AllowRefreshTokenForwarding bool              `json:"allow_refresh_token_forwarding,omitempty"`
+	UnsetAPIKey                 *bool             `json:"unset_api_key,omitempty"`
+	BaseURL                     string            `json:"base_url,omitempty"`
+	CloudProject                string            `json:"cloud_project,omitempty"`
+	CloudLocation               string            `json:"cloud_location,omitempty"`
+	RefreshCmd                  []string          `json:"refresh_cmd,omitempty"`
+	RefreshMargin               Duration          `json:"refresh_margin,omitempty"`
+	RefreshTimeout              Duration          `json:"refresh_timeout,omitempty"`
+	Command                     []string          `json:"command,omitempty"`
+	Env                         map[string]string `json:"env,omitempty"`
+	UnsetEnv                    []string          `json:"unset_env,omitempty"`
+	CacheTTL                    Duration          `json:"cache_ttl,omitempty"`
 }
 
 // ClientConfig configures the local wrapper running alongside T3 Code.

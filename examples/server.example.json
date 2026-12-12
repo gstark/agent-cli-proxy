@@ -19,10 +19,10 @@
     },
     "antigravity": {
       "type": "antigravity",
-      "mode": "adc",
-      "adc_path": "~/.config/gcloud/application_default_credentials.json",
-      "cloud_project": "your-gcp-project",
-      "cloud_location": "global"
+      "mode": "oauth_file",
+      "auth_method": "oauth-personal",
+      "token_path": "~/.gemini/antigravity-acp/antigravity-oauth-token",
+      "allow_refresh_token_forwarding": true
     }
   }
 }

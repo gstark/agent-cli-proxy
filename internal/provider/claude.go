@@ -99,9 +99,11 @@ func (p *ClaudeProvider) Lease(ctx context.Context, forceRefresh bool) (lease.Le
 			Env: map[string]string{
 				"CLAUDE_CODE_OAUTH_TOKEN": tok,
 			},
-			UnsetEnv: unset,
-			IssuedAt: now,
-			Source:   "claude:setup_token",
+			UnsetEnv:     unset,
+			IssuedAt:     now,
+			Source:       "claude:setup_token",
+			AuthMethod:   "setup_token",
+			StatusReason: lease.StatusOK,
 		}, nil
 	}
 
@@ -133,25 +135,30 @@ func (p *ClaudeProvider) Lease(ctx context.Context, forceRefresh bool) (lease.Le
 		Env: map[string]string{
 			"CLAUDE_CODE_OAUTH_TOKEN": accessToken,
 		},
-		UnsetEnv:  unset,
-		IssuedAt:  now,
-		ExpiresAt: expiresAt,
-		Source:    "claude:credentials_file",
+		UnsetEnv:     unset,
+		IssuedAt:     now,
+		ExpiresAt:    expiresAt,
+		Source:       "claude:credentials_file",
+		AuthMethod:   "credentials_file",
+		StatusReason: lease.StatusOK,
 	}, nil
 }
 
 func (p *ClaudeProvider) Status(ctx context.Context) lease.ProviderStatus {
 	st := lease.ProviderStatus{
-		Provider: p.name,
-		Type:     "claude",
-		Mode:     p.mode,
+		Provider:   p.name,
+		Type:       "claude",
+		Mode:       p.mode,
+		AuthMethod: p.mode,
 	}
 	if p.mode == "setup_token" {
 		if _, err := resolveSecret(p.token, p.tokenEnv, p.tokenFile); err != nil {
 			st.Error = err.Error()
+			st.StatusReason = lease.StatusMisconfigured
 			return st
 		}
 		st.Healthy = true
+		st.StatusReason = lease.StatusOK
 		return st
 	}
 	p.mu.Lock()
@@ -159,14 +166,25 @@ func (p *ClaudeProvider) Status(ctx context.Context) lease.ProviderStatus {
 	_, exp, err := p.readCredentials()
 	if err != nil {
 		st.Error = err.Error()
+		if errors.Is(err, os.ErrNotExist) {
+			st.StatusReason = lease.StatusLoginRequired
+		} else {
+			st.StatusReason = lease.StatusMisconfigured
+		}
 		return st
 	}
 	st.ExpiresAt = exp
 	if exp != nil && p.now().UTC().After(*exp) {
 		st.Error = "access token expired"
+		if len(p.refreshCmd) > 0 {
+			st.StatusReason = lease.StatusExpiredRefreshable
+		} else {
+			st.StatusReason = lease.StatusLoginRequired
+		}
 		return st
 	}
 	st.Healthy = true
+	st.StatusReason = lease.StatusOK
 	return st
 }
 

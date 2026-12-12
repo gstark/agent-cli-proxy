@@ -47,20 +47,22 @@ func (p *StaticProvider) Lease(_ context.Context, _ bool) (lease.Lease, error) {
 		envCopy[k] = v
 	}
 	return lease.Lease{
-		Provider: p.name,
-		Env:      envCopy,
-		UnsetEnv: append([]string(nil), p.unsetEnv...),
-		IssuedAt: p.now().UTC(),
-		Source:   "static",
+		Provider:     p.name,
+		Env:          envCopy,
+		UnsetEnv:     append([]string(nil), p.unsetEnv...),
+		IssuedAt:     p.now().UTC(),
+		Source:       "static",
+		StatusReason: lease.StatusOK,
 	}, nil
 }
 
 func (p *StaticProvider) Status(_ context.Context) lease.ProviderStatus {
 	return lease.ProviderStatus{
-		Provider: p.name,
-		Type:     "static",
-		Mode:     "env",
-		Healthy:  true,
+		Provider:     p.name,
+		Type:         "static",
+		Mode:         "env",
+		Healthy:      true,
+		StatusReason: lease.StatusOK,
 	}
 }
 
@@ -168,16 +170,21 @@ func (p *CommandProvider) Status(_ context.Context) lease.ProviderStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := lease.ProviderStatus{
-		Provider: p.name,
-		Type:     "command",
-		Mode:     "exec",
-		Healthy:  true,
+		Provider:     p.name,
+		Type:         "command",
+		Mode:         "exec",
+		Healthy:      true,
+		StatusReason: lease.StatusOK,
 	}
 	if p.cached != nil {
 		st.ExpiresAt = p.cached.ExpiresAt
+		st.AuthMethod = p.cached.AuthMethod
+		st.AccountEmail = p.cached.AccountEmail
+		st.PlanType = p.cached.PlanType
 		if p.cached.ExpiresAt != nil && p.now().UTC().After(*p.cached.ExpiresAt) {
 			st.Healthy = false
 			st.Error = "cached lease expired"
+			st.StatusReason = lease.StatusExpiredRefreshable
 		}
 	}
 	return st

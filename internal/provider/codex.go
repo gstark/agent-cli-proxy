@@ -98,8 +98,10 @@ func (p *CodexProvider) Lease(ctx context.Context, forceRefresh bool) (lease.Lea
 			Env: map[string]string{
 				"OPENAI_API_KEY": tok,
 			},
-			IssuedAt: now,
-			Source:   "codex:api_key",
+			IssuedAt:     now,
+			Source:       "codex:api_key",
+			AuthMethod:   "api_key",
+			StatusReason: lease.StatusOK,
 		}, nil
 	}
 
@@ -130,6 +132,12 @@ func (p *CodexProvider) Lease(ctx context.Context, forceRefresh bool) (lease.Lea
 		return lease.Lease{}, err
 	}
 
+	authMode := doc.AuthMode
+	if authMode == "" {
+		authMode = "chatgpt"
+	}
+	email, planType := extractCodexAccountMeta(doc)
+
 	return lease.Lease{
 		Provider: p.name,
 		Files: []lease.File{
@@ -139,9 +147,13 @@ func (p *CodexProvider) Lease(ctx context.Context, forceRefresh bool) (lease.Lea
 				Content: sanitized,
 			},
 		},
-		IssuedAt:  now,
-		ExpiresAt: exp,
-		Source:    "codex:auth_json",
+		IssuedAt:     now,
+		ExpiresAt:    exp,
+		Source:       "codex:auth_json",
+		AuthMethod:   authMode,
+		AccountEmail: email,
+		PlanType:     planType,
+		StatusReason: lease.StatusOK,
 	}, nil
 }
 
@@ -152,27 +164,68 @@ func (p *CodexProvider) Status(ctx context.Context) lease.ProviderStatus {
 		Mode:     p.mode,
 	}
 	if p.mode == "api_key" {
+		st.AuthMethod = "api_key"
 		if _, err := resolveSecret(p.token, p.tokenEnv, p.tokenFile); err != nil {
 			st.Error = err.Error()
+			st.StatusReason = lease.StatusMisconfigured
 			return st
 		}
 		st.Healthy = true
+		st.StatusReason = lease.StatusOK
 		return st
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, exp, err := p.readAuth()
+	doc, exp, err := p.readAuth()
 	if err != nil {
 		st.Error = err.Error()
+		if errors.Is(err, os.ErrNotExist) {
+			st.StatusReason = lease.StatusLoginRequired
+		} else {
+			st.StatusReason = lease.StatusMisconfigured
+		}
 		return st
 	}
+	authMode := doc.AuthMode
+	if authMode == "" {
+		authMode = "chatgpt"
+	}
+	st.AuthMethod = authMode
+	st.AccountEmail, st.PlanType = extractCodexAccountMeta(doc)
 	st.ExpiresAt = exp
 	if exp != nil && p.now().UTC().After(*exp) {
 		st.Error = "access_token expired"
+		if len(p.refreshCmd) > 0 {
+			st.StatusReason = lease.StatusExpiredRefreshable
+		} else {
+			st.StatusReason = lease.StatusLoginRequired
+		}
 		return st
 	}
 	st.Healthy = true
+	st.StatusReason = lease.StatusOK
 	return st
+}
+
+func extractCodexAccountMeta(doc codexAuthDoc) (email, planType string) {
+	if doc.Tokens == nil {
+		return "", ""
+	}
+	for _, tok := range []string{doc.Tokens.IDToken, doc.Tokens.AccessToken} {
+		claims, ok := ParseJWTClaims(tok)
+		if !ok {
+			continue
+		}
+		if email == "" {
+			email = strings.TrimSpace(stringField(claims, "email"))
+		}
+		if planType == "" {
+			if authObj, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
+				planType = strings.TrimSpace(stringField(authObj, "chatgpt_plan_type"))
+			}
+		}
+	}
+	return email, planType
 }
 
 func (p *CodexProvider) readAuth() (codexAuthDoc, *time.Time, error) {

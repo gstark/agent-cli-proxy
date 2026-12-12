@@ -359,9 +359,11 @@ func cmdInitConfig(args []string, stdout, stderr io.Writer) error {
 					RefreshMargin: config.Duration{Duration: time.Hour},
 				},
 				"antigravity": {
-					Type:    "antigravity",
-					Mode:    "adc",
-					ADCPath: "~/.config/gcloud/application_default_credentials.json",
+					Type:                        "antigravity",
+					Mode:                        "oauth_file",
+					AuthMethod:                  "oauth-personal",
+					TokenPath:                   "~/.gemini/antigravity-acp/antigravity-oauth-token",
+					AllowRefreshTokenForwarding: true,
 				},
 			},
 		}
